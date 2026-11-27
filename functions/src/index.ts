@@ -23,14 +23,27 @@ export const getProducts = onRequest(
 
       const products = snapshot.docs.flatMap((document) => {
         const data = document.data();
-        const { name, category, description, price, badge } = data;
+        const {
+          name,
+          category,
+          description,
+          price,
+          badge,
+          code,
+          brands,
+          model,
+          year,
+          image,
+        } = data;
 
         if (
           typeof name !== "string" ||
           typeof category !== "string" ||
           typeof description !== "string" ||
-          typeof price !== "number" ||
-          !Number.isFinite(price)
+          !(price === null ||
+            (typeof price === "number" &&
+              Number.isFinite(price) &&
+              price >= 0))
         ) {
           logger.warn("Skipping malformed product document", {
             documentId: document.id,
@@ -43,9 +56,23 @@ export const getProducts = onRequest(
             id: document.id,
             name,
             category,
-            description,
-            price,
+            description: description
+              .replace(/\s*\(Nota:\s*[^)]*\)/gi, "")
+              .replace(/\s{2,}/g, " ")
+              .trim(),
+            price: price === 0 ? null : price,
             ...(typeof badge === "string" ? { badge } : {}),
+            ...(typeof code === "string" ? { code } : {}),
+            ...(Array.isArray(brands) &&
+            brands.every((brand: unknown) => typeof brand === "string")
+              ? { brands }
+              : {}),
+            ...(typeof model === "string" ? { model } : {}),
+            ...(typeof year === "string" ? { year } : {}),
+            ...(typeof image === "string" &&
+            image.startsWith("https://res.cloudinary.com/h6ym3iro/")
+              ? { image }
+              : {}),
           },
         ];
       });

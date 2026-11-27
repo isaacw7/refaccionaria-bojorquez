@@ -1,9 +1,17 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
+import Image from "next/image";
+import {
+  collection,
+  onSnapshot,
+  query,
+  where,
+} from "firebase/firestore";
 import { Icon } from "@/components/icon";
-import { categories, demoProducts, type Product } from "@/lib/products";
+import { db, firebaseConfigured } from "@/lib/firebase";
+import type { Product } from "@/lib/products";
 
 const money = new Intl.NumberFormat("es-MX", {
   style: "currency",
@@ -61,41 +69,102 @@ export default function ProductCatalog({
 }) {
   const [activeCategory, setActiveCategory] = useState("Todos");
   const [search, setSearch] = useState(initialQuery);
-  const [loading, setLoading] = useState(
-    Boolean(process.env.NEXT_PUBLIC_PRODUCTS_API_URL),
-  );
+  const [loading, setLoading] = useState(firebaseConfigured);
   const [error, setError] = useState("");
-  const apiUrl = process.env.NEXT_PUBLIC_PRODUCTS_API_URL;
-  const [products, setProducts] = useState<Product[]>(
-    apiUrl ? [] : demoProducts,
-  );
+  const [products, setProducts] = useState<Product[]>([]);
+  const [selectedProduct, setSelectedProduct] = useState<Product | null>(null);
+  const dialogRef = useRef<HTMLDialogElement>(null);
 
   useEffect(() => {
-    if (!apiUrl) return;
+    if (selectedProduct && dialogRef.current && !dialogRef.current.open) {
+      dialogRef.current.showModal();
+    }
+  }, [selectedProduct]);
 
-    const controller = new AbortController();
-    fetch(apiUrl, { signal: controller.signal })
-      .then(async (response) => {
-        if (!response.ok) throw new Error("No se pudo cargar el catálogo.");
-        const result: { products?: Product[] } = await response.json();
-        if (!Array.isArray(result.products)) {
-          throw new Error("La respuesta del catálogo no tiene el formato esperado.");
-        }
-        setProducts(result.products);
-        setError("");
-      })
-      .catch((cause: unknown) => {
-        if (cause instanceof DOMException && cause.name === "AbortError") return;
-        setError(
-          cause instanceof Error
-            ? cause.message
-            : "Ocurrió un error al cargar el catálogo.",
+  const closeProductDialog = () => {
+    if (dialogRef.current?.open) dialogRef.current.close();
+  };
+
+  useEffect(() => {
+    if (!db) return;
+
+    const productsQuery = query(
+      collection(db, "products"),
+      where("active", "==", true),
+    );
+    const unsubscribe = onSnapshot(
+      productsQuery,
+      (snapshot) => {
+        let invalidProducts = 0;
+        const nextProducts = snapshot.docs.flatMap((document) => {
+          const data = document.data();
+          const { name, category, description, price } = data;
+          if (
+            typeof name !== "string" ||
+            typeof category !== "string" ||
+            typeof description !== "string" ||
+            !(price === null ||
+              (typeof price === "number" &&
+                Number.isFinite(price) &&
+                price >= 0))
+          ) {
+            invalidProducts += 1;
+            console.error("Skipping malformed Firestore product", document.id);
+            return [];
+          }
+
+          const brands =
+            Array.isArray(data.brands) &&
+            data.brands.every((brand: unknown) => typeof brand === "string")
+              ? data.brands
+              : undefined;
+
+          return [
+            {
+              id: document.id,
+              name,
+              category,
+              description: description
+                .replace(/\s*\(Nota:\s*[^)]*\)/gi, "")
+                .replace(/\s{2,}/g, " ")
+                .trim(),
+              price: price === 0 ? null : price,
+              ...(typeof data.code === "string" ? { code: data.code } : {}),
+              ...(brands ? { brands } : {}),
+              ...(typeof data.model === "string" ? { model: data.model } : {}),
+              ...(typeof data.year === "string" ? { year: data.year } : {}),
+              ...(typeof data.image === "string" &&
+              data.image.startsWith("https://res.cloudinary.com/h6ym3iro/")
+                ? { image: data.image }
+                : {}),
+              ...(typeof data.badge === "string" ? { badge: data.badge } : {}),
+            } satisfies Product,
+          ];
+        });
+
+        setProducts(
+          nextProducts.sort((left, right) =>
+            left.name.localeCompare(right.name, "es-MX"),
+          ),
         );
-      })
-      .finally(() => setLoading(false));
+        setError(
+          invalidProducts
+            ? `${invalidProducts} producto(s) tienen información incompleta y no se muestran.`
+            : "",
+        );
+        setLoading(false);
+      },
+      (cause) => {
+        console.error("Could not read products from Firestore", cause);
+        setError(
+          "No se pudieron leer los productos. Verifica las reglas de lectura de Firestore.",
+        );
+        setLoading(false);
+      },
+    );
 
-    return () => controller.abort();
-  }, [apiUrl]);
+    return unsubscribe;
+  }, []);
 
   const visibleProducts = useMemo(() => {
     const query = search.trim().toLocaleLowerCase("es-MX");
@@ -104,21 +173,27 @@ export default function ProductCatalog({
         activeCategory === "Todos" || product.category === activeCategory;
       const matchesSearch =
         !query ||
-        `${product.name} ${product.category} ${product.description}`
+        `${product.name} ${product.category} ${product.description} ${product.code ?? ""} ${product.brands?.join(" ") ?? ""} ${product.model ?? ""} ${product.year ?? ""}`
           .toLocaleLowerCase("es-MX")
           .includes(query);
       return matchesCategory && matchesSearch;
     });
   }, [activeCategory, products, search]);
+  const categories = useMemo(
+    () => ["Todos", ...new Set(products.map((product) => product.category))],
+    [products],
+  );
+  const catalogError = firebaseConfigured
+    ? error
+    : "Falta configurar las variables NEXT_PUBLIC_FIREBASE_* para conectar Firestore.";
 
   return (
     <>
-      {!apiUrl && (
-        <div className="demo-notice">
-          Catálogo de muestra. Conecta Firebase para mostrar tus productos reales.
+      {catalogError && (
+        <div className="catalog-error" role="alert">
+          {catalogError}
         </div>
       )}
-      {error && <div className="catalog-error" role="alert">{error}</div>}
 
       <div className="catalog-toolbar">
         <div className="category-list" role="group" aria-label="Filtrar por categoría">
@@ -147,24 +222,60 @@ export default function ProductCatalog({
 
       {loading ? (
         <div className="catalog-state" role="status">Cargando catálogo…</div>
-      ) : visibleProducts.length ? (
+      ) : !firebaseConfigured || (error && !products.length) ? null : visibleProducts.length ? (
         <div className="product-grid">
           {visibleProducts.map((product, index) => (
             <article className="product-card" key={product.id}>
-              <div className={`product-image product-image-${index % 4}`}>
-                {product.badge && <span className="product-badge">{product.badge}</span>}
-                <span className="product-category">{product.category}</span>
-                <ProductArtwork index={index} />
-                <span className="product-index">0{index + 1}</span>
-              </div>
-              <div className="product-info">
-                <h3>{product.name}</h3>
-                <p>{product.description}</p>
+              <button
+                className="product-card-open"
+                onClick={() => setSelectedProduct(product)}
+                type="button"
+                aria-haspopup="dialog"
+                aria-label={`Ver detalles de ${product.name}`}
+              >
+                <div className={`product-image product-image-${index % 4}`}>
+                  {product.badge && <span className="product-badge">{product.badge}</span>}
+                  <span className="product-category">{product.category}</span>
+                  {product.image ? (
+                    <Image
+                      className="product-photo"
+                      src={product.image}
+                      alt={`Imagen de ${product.name}`}
+                      fill
+                      sizes="(max-width: 700px) 50vw, (max-width: 1024px) 33vw, 25vw"
+                    />
+                  ) : (
+                    <ProductArtwork index={index} />
+                  )}
+                  <span className="product-index">
+                    {String(index + 1).padStart(2, "0")}
+                  </span>
+                </div>
+                <div className="product-info">
+                  {product.code && (
+                    <span className="product-code">Código: {product.code}</span>
+                  )}
+                  <h3>{product.name}</h3>
+                  {(product.brands?.length || product.model || product.year) && (
+                    <p className="product-application">
+                      {product.brands?.length && `${product.brands.join(", ")} · `}
+                      {product.model}
+                      {product.year && ` · ${product.year}`}
+                    </p>
+                  )}
+                  <p className="product-description">{product.description}</p>
+                </div>
+              </button>
+              <div className="product-info product-actions-info">
                 <div className="product-bottom">
-                  <strong>{money.format(product.price)}</strong>
+                  <strong>
+                    {product.price === null
+                      ? "Consultar precio"
+                      : money.format(product.price)}
+                  </strong>
                   <a
                     className="product-link"
-                    href={`https://wa.me/?text=${encodeURIComponent(`Hola, me interesa ${product.name}.`)}`}
+                    href={`https://wa.me/?text=${encodeURIComponent(`Hola, me interesa ${product.name}${product.code ? ` (código ${product.code})` : ""}.`)}`}
                     target="_blank"
                     rel="noreferrer"
                     aria-label={`Consultar por ${product.name} en WhatsApp`}
@@ -178,9 +289,94 @@ export default function ProductCatalog({
         </div>
       ) : (
         <div className="catalog-state">
-          No encontramos productos con esos filtros. Intenta otra búsqueda.
+          {products.length === 0
+            ? "Aún no hay productos activos en el catálogo."
+            : "No encontramos productos con esos filtros. Intenta otra búsqueda."}
         </div>
       )}
+
+      <dialog
+        className="product-dialog"
+        ref={dialogRef}
+        aria-labelledby={selectedProduct ? "product-dialog-title" : undefined}
+        aria-describedby={
+          selectedProduct ? "product-dialog-description" : undefined
+        }
+        onClose={() => setSelectedProduct(null)}
+        onClick={(event) => {
+          if (event.target === event.currentTarget) closeProductDialog();
+        }}
+      >
+        {selectedProduct && (
+          <div className="product-dialog-layout">
+            <div className="product-dialog-image">
+              {selectedProduct.image ? (
+                <Image
+                  src={selectedProduct.image}
+                  alt={`Imagen ampliada de ${selectedProduct.name}`}
+                  fill
+                  sizes="(max-width: 700px) 100vw, 55vw"
+                  className="product-photo"
+                  priority
+                />
+              ) : (
+                <ProductArtwork index={products.indexOf(selectedProduct)} />
+              )}
+            </div>
+            <div className="product-dialog-details">
+              <button
+                className="product-dialog-close"
+                onClick={closeProductDialog}
+                type="button"
+                aria-label="Cerrar detalles del producto"
+              >
+                <span aria-hidden="true">×</span>
+              </button>
+              <span className="product-dialog-category">
+                {selectedProduct.category}
+              </span>
+              {selectedProduct.code && (
+                <span className="product-code">Código: {selectedProduct.code}</span>
+              )}
+              <h2 id="product-dialog-title">{selectedProduct.name}</h2>
+              {selectedProduct.brands && selectedProduct.brands.length > 0 && (
+                <p className="product-dialog-meta">
+                  <strong>Marca:</strong> {selectedProduct.brands.join(", ")}
+                </p>
+              )}
+              {selectedProduct.model && (
+                <p className="product-dialog-meta">
+                  <strong>Aplicación:</strong> {selectedProduct.model}
+                </p>
+              )}
+              {selectedProduct.year && (
+                <p className="product-dialog-meta">
+                  <strong>Año:</strong> {selectedProduct.year}
+                </p>
+              )}
+              <p
+                id="product-dialog-description"
+                className="product-dialog-description"
+              >
+                {selectedProduct.description}
+              </p>
+              <strong className="product-dialog-price">
+                {selectedProduct.price === null
+                  ? "Consultar precio"
+                  : money.format(selectedProduct.price)}
+              </strong>
+              <a
+                className="button button-primary product-dialog-contact"
+                href={`https://wa.me/?text=${encodeURIComponent(`Hola, me interesa ${selectedProduct.name}${selectedProduct.code ? ` (código ${selectedProduct.code})` : ""}.`)}`}
+                target="_blank"
+                rel="noreferrer"
+              >
+                Consultar por WhatsApp <Icon name="arrow" size={18} />
+              </a>
+            </div>
+          </div>
+        )}
+      </dialog>
 
       <div className="catalog-bottom">
         <span>¿NO ENCUENTRAS LO QUE BUSCAS?</span>
