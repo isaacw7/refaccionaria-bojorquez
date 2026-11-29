@@ -68,6 +68,8 @@ export default function ProductCatalog({
   initialQuery: string;
 }) {
   const [activeCategory, setActiveCategory] = useState("Todos");
+  const [activeBrand, setActiveBrand] = useState("Todas");
+  const [brandMenuOpen, setBrandMenuOpen] = useState(false);
   const [search, setSearch] = useState(initialQuery);
   const [loading, setLoading] = useState(firebaseConfigured);
   const [error, setError] = useState("");
@@ -76,13 +78,41 @@ export default function ProductCatalog({
   const dialogRef = useRef<HTMLDialogElement>(null);
 
   useEffect(() => {
-    if (selectedProduct && dialogRef.current && !dialogRef.current.open) {
-      dialogRef.current.showModal();
-    }
+    const dialog = dialogRef.current;
+    if (!selectedProduct || !dialog) return;
+
+    if (!dialog.open) dialog.showModal();
+
+    const { body, documentElement } = document;
+    const scrollY = window.scrollY;
+    const previousBodyStyles = {
+      position: body.style.position,
+      top: body.style.top,
+      left: body.style.left,
+      right: body.style.right,
+      width: body.style.width,
+      overflow: body.style.overflow,
+    };
+    const previousRootOverflow = documentElement.style.overflow;
+
+    documentElement.style.overflow = "hidden";
+    body.style.position = "fixed";
+    body.style.top = `-${scrollY}px`;
+    body.style.left = "0";
+    body.style.right = "0";
+    body.style.width = "100%";
+    body.style.overflow = "hidden";
+
+    return () => {
+      documentElement.style.overflow = previousRootOverflow;
+      Object.assign(body.style, previousBodyStyles);
+      window.scrollTo(0, scrollY);
+    };
   }, [selectedProduct]);
 
   const closeProductDialog = () => {
     if (dialogRef.current?.open) dialogRef.current.close();
+    setSelectedProduct(null);
   };
 
   useEffect(() => {
@@ -171,16 +201,29 @@ export default function ProductCatalog({
     return products.filter((product) => {
       const matchesCategory =
         activeCategory === "Todos" || product.category === activeCategory;
+      const matchesBrand =
+        activeBrand === "Todas" || product.brands?.includes(activeBrand) === true;
       const matchesSearch =
         !query ||
         `${product.name} ${product.category} ${product.description} ${product.code ?? ""} ${product.brands?.join(" ") ?? ""} ${product.model ?? ""} ${product.year ?? ""}`
           .toLocaleLowerCase("es-MX")
           .includes(query);
-      return matchesCategory && matchesSearch;
+      return matchesCategory && matchesBrand && matchesSearch;
     });
-  }, [activeCategory, products, search]);
+  }, [activeBrand, activeCategory, products, search]);
   const categories = useMemo(
     () => ["Todos", ...new Set(products.map((product) => product.category))],
+    [products],
+  );
+  const availableBrands = useMemo(
+    () =>
+      [
+        ...new Set(
+          products.flatMap((product) =>
+            product.brands?.filter((brand) => brand.trim()) ?? [],
+          ),
+        ),
+      ].sort((left, right) => left.localeCompare(right, "es-MX")),
     [products],
   );
   const catalogError = firebaseConfigured
@@ -207,6 +250,57 @@ export default function ProductCatalog({
               {category}
             </button>
           ))}
+          <div
+            className={`brand-filter${brandMenuOpen ? " is-open" : ""}`}
+            onMouseEnter={() => setBrandMenuOpen(true)}
+            onMouseLeave={() => setBrandMenuOpen(false)}
+            onFocus={() => setBrandMenuOpen(true)}
+            onBlur={(event) => {
+              if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+                setBrandMenuOpen(false);
+              }
+            }}
+          >
+            <button
+              className={`category-button brand-filter-trigger${activeBrand !== "Todas" ? " is-active" : ""}`}
+              type="button"
+              aria-expanded={brandMenuOpen}
+              aria-controls="brand-filter-menu"
+              onClick={() => setBrandMenuOpen(true)}
+            >
+              Marcas <span aria-hidden="true">▾</span>
+            </button>
+            <div
+              className="brand-menu"
+              id="brand-filter-menu"
+              role="group"
+              aria-label="Filtrar por marca"
+            >
+              <button
+                className={`brand-menu-option${activeBrand === "Todas" ? " is-active" : ""}`}
+                type="button"
+                aria-pressed={activeBrand === "Todas"}
+                onClick={() => setActiveBrand("Todas")}
+              >
+                Todas las marcas
+              </button>
+              {availableBrands.length ? (
+                availableBrands.map((brand) => (
+                  <button
+                    className={`brand-menu-option${activeBrand === brand ? " is-active" : ""}`}
+                    key={brand}
+                    type="button"
+                    aria-pressed={activeBrand === brand}
+                    onClick={() => setActiveBrand(brand)}
+                  >
+                    {brand}
+                  </button>
+                ))
+              ) : (
+                <span className="brand-menu-empty">No hay marcas disponibles</span>
+              )}
+            </div>
+          </div>
         </div>
         <label className="search-field">
           <Icon name="search" size={19} />
@@ -308,73 +402,79 @@ export default function ProductCatalog({
         }}
       >
         {selectedProduct && (
-          <div className="product-dialog-layout">
-            <div className="product-dialog-image">
-              {selectedProduct.image ? (
-                <Image
-                  src={selectedProduct.image}
-                  alt={`Imagen ampliada de ${selectedProduct.name}`}
-                  fill
-                  sizes="(max-width: 700px) 100vw, 55vw"
-                  className="product-photo"
-                  priority
-                />
-              ) : (
-                <ProductArtwork index={products.indexOf(selectedProduct)} />
-              )}
-            </div>
-            <div className="product-dialog-details">
+          <>
+            <form
+              className="product-dialog-close-form"
+              method="dialog"
+            >
               <button
                 className="product-dialog-close"
-                onClick={closeProductDialog}
-                type="button"
+                type="submit"
                 aria-label="Cerrar detalles del producto"
               >
                 <span aria-hidden="true">×</span>
               </button>
-              <span className="product-dialog-category">
-                {selectedProduct.category}
-              </span>
-              {selectedProduct.code && (
-                <span className="product-code">Código: {selectedProduct.code}</span>
-              )}
-              <h2 id="product-dialog-title">{selectedProduct.name}</h2>
-              {selectedProduct.brands && selectedProduct.brands.length > 0 && (
-                <p className="product-dialog-meta">
-                  <strong>Marca:</strong> {selectedProduct.brands.join(", ")}
+            </form>
+            <div className="product-dialog-layout">
+              <div className="product-dialog-image">
+                {selectedProduct.image ? (
+                  <Image
+                    src={selectedProduct.image}
+                    alt={`Imagen ampliada de ${selectedProduct.name}`}
+                    fill
+                    sizes="(max-width: 700px) 100vw, 55vw"
+                    className="product-photo"
+                    priority
+                  />
+                ) : (
+                  <ProductArtwork index={products.indexOf(selectedProduct)} />
+                )}
+              </div>
+              <div className="product-dialog-details">
+                <span className="product-dialog-category">
+                  {selectedProduct.category}
+                </span>
+                {selectedProduct.code && (
+                  <span className="product-code">Código: {selectedProduct.code}</span>
+                )}
+                <h2 id="product-dialog-title">{selectedProduct.name}</h2>
+                {selectedProduct.brands && selectedProduct.brands.length > 0 && (
+                  <p className="product-dialog-meta">
+                    <strong>Marca:</strong> {selectedProduct.brands.join(", ")}
+                  </p>
+                )}
+                {selectedProduct.model && (
+                  <p className="product-dialog-meta">
+                    <strong>Aplicación:</strong> {selectedProduct.model}
+                  </p>
+                )}
+                {selectedProduct.year && (
+                  <p className="product-dialog-meta">
+                    <strong>Año:</strong> {selectedProduct.year}
+                  </p>
+                )}
+                <p
+                  id="product-dialog-description"
+                  className="product-dialog-description"
+                >
+                  {selectedProduct.description}
                 </p>
-              )}
-              {selectedProduct.model && (
-                <p className="product-dialog-meta">
-                  <strong>Aplicación:</strong> {selectedProduct.model}
-                </p>
-              )}
-              {selectedProduct.year && (
-                <p className="product-dialog-meta">
-                  <strong>Año:</strong> {selectedProduct.year}
-                </p>
-              )}
-              <p
-                id="product-dialog-description"
-                className="product-dialog-description"
-              >
-                {selectedProduct.description}
-              </p>
-              <strong className="product-dialog-price">
-                {selectedProduct.price === null
-                  ? "Consultar precio"
-                  : money.format(selectedProduct.price)}
-              </strong>
-              <a
-                className="button button-primary product-dialog-contact"
-                href={`https://wa.me/?text=${encodeURIComponent(`Hola, me interesa ${selectedProduct.name}${selectedProduct.code ? ` (código ${selectedProduct.code})` : ""}.`)}`}
-                target="_blank"
-                rel="noreferrer"
-              >
-                Consultar por WhatsApp <Icon name="arrow" size={18} />
-              </a>
+                <strong className="product-dialog-price">
+                  {selectedProduct.price === null
+                    ? "Consultar precio"
+                    : money.format(selectedProduct.price)}
+                </strong>
+                <a
+                  className="button button-primary product-dialog-contact"
+                  href={`https://wa.me/?text=${encodeURIComponent(`Hola, me interesa ${selectedProduct.name}${selectedProduct.code ? ` (código ${selectedProduct.code})` : ""}.`)}`}
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  Consultar por WhatsApp <Icon name="arrow" size={18} />
+                </a>
+              </div>
             </div>
-          </div>
+          </>
         )}
       </dialog>
 
